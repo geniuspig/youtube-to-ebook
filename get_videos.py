@@ -27,6 +27,42 @@ REQUEST_HEADERS = {
 }
 _CHANNEL_ID_CACHE = {}
 
+DEFAULT_MIN_DURATION_SECONDS = 300
+API_PLAYLIST_PAGE_SIZE = 50
+API_MAX_PLAYLIST_PAGES = 3
+_ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+)
+
+
+def get_min_duration_seconds(override=None):
+    """Return the minimum video duration threshold in seconds."""
+    if override is not None:
+        return max(0, int(override))
+    raw = os.getenv("MIN_VIDEO_DURATION_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_MIN_DURATION_SECONDS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MIN_DURATION_SECONDS
+    return value if value >= 0 else DEFAULT_MIN_DURATION_SECONDS
+
+
+def parse_iso_duration_seconds(duration_str):
+    """Parse an ISO-8601 YouTube duration string into integer seconds."""
+    if not duration_str or not isinstance(duration_str, str):
+        return None
+    match = _ISO_DURATION_RE.match(duration_str.strip())
+    if not match or not any(v is not None for v in match.groupdict().values()):
+        return None
+    days = int(match.group("days") or 0)
+    hours = int(match.group("hours") or 0)
+    minutes = int(match.group("minutes") or 0)
+    seconds = int(match.group("seconds") or 0)
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
 
 def load_channels(channels_file=None):
     """Load YouTube @handles from channels.txt, ignoring blanks and # comments."""
@@ -106,7 +142,34 @@ def _youtube_api_get(endpoint, api_key, params):
     raise last_exc
 
 
-def fetch_channel_videos_api(api_key, channel_handle, cutoff_dt, max_per_channel=3):
+def _fetch_video_durations(api_key, video_ids):
+    """Batch-fetch video durations in seconds via YouTube Data API v3 videos.list."""
+    ids = list(dict.fromkeys(vid for vid in video_ids if vid))
+    durations = {}
+    for i in range(0, len(ids), API_PLAYLIST_PAGE_SIZE):
+        chunk = ids[i : i + API_PLAYLIST_PAGE_SIZE]
+        try:
+            resp = _youtube_api_get(
+                "videos",
+                api_key,
+                {"part": "contentDetails", "id": ",".join(chunk)},
+            )
+        except Exception as exc:
+            print(f"  ⚠ 批量查询视频时长失败（{str(exc)[:100]}），回退到 Shorts 链接检测...")
+            continue
+        for item in resp.get("items", []):
+            vid = item.get("id")
+            dur = parse_iso_duration_seconds(
+                item.get("contentDetails", {}).get("duration", "")
+            )
+            if vid and dur is not None:
+                durations[vid] = dur
+    return durations
+
+
+def fetch_channel_videos_api(
+    api_key, channel_handle, cutoff_dt, max_per_channel=3, min_duration_seconds=None
+):
     """Fetch recent long-form videos via YouTube Data API v3 uploads playlist."""
     handle = channel_handle.lstrip("@")
     ch_resp = _youtube_api_get("channels", api_key, {"part": "snippet,contentDetails", "forHandle": handle})
@@ -117,35 +180,72 @@ def fetch_channel_videos_api(api_key, channel_handle, cutoff_dt, max_per_channel
     channel = items[0]
     channel_name = channel["snippet"]["title"]
     uploads_id = channel["contentDetails"]["relatedPlaylists"]["uploads"]
-
-    pl_resp = _youtube_api_get(
-        "playlistItems",
-        api_key,
-        {"part": "snippet", "playlistId": uploads_id, "maxResults": 15},
-    )
+    min_dur = get_min_duration_seconds(min_duration_seconds)
 
     results = []
-    for item in pl_resp.get("items", []):
-        snippet = item.get("snippet", {})
-        video_id = snippet.get("resourceId", {}).get("videoId")
-        if not video_id:
-            continue
-        pub_dt = parse_iso_datetime(snippet.get("publishedAt"))
-        if pub_dt and pub_dt < cutoff_dt:
-            continue
-        if is_youtube_short(video_id):
-            continue
-        results.append({
-            "video_id": video_id,
-            "title": snippet.get("title", "").strip(),
-            "description": snippet.get("description", "").strip(),
-            "channel": channel_name,
-            "channel_handle": channel_handle,
-            "published_at": pub_dt.isoformat() if pub_dt else "",
-            "url": f"https://www.youtube.com/watch?v={video_id}",
-            "source": "youtube_api",
-        })
-        if len(results) >= max_per_channel:
+    seen_ids = set()
+    page_token = None
+
+    for _ in range(API_MAX_PLAYLIST_PAGES):
+        params = {
+            "part": "snippet",
+            "playlistId": uploads_id,
+            "maxResults": API_PLAYLIST_PAGE_SIZE,
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        pl_resp = _youtube_api_get("playlistItems", api_key, params)
+        page_items = pl_resp.get("items", [])
+        if not page_items:
+            break
+
+        candidates = []
+        page_dates = []
+        for item in page_items:
+            snippet = item.get("snippet", {})
+            video_id = snippet.get("resourceId", {}).get("videoId")
+            pub_dt = parse_iso_datetime(snippet.get("publishedAt"))
+            if pub_dt:
+                page_dates.append(pub_dt)
+            if not video_id or video_id in seen_ids:
+                continue
+            seen_ids.add(video_id)
+            if pub_dt and pub_dt < cutoff_dt:
+                continue
+            candidates.append((video_id, snippet, pub_dt))
+
+        if candidates:
+            durations = _fetch_video_durations(
+                api_key, [vid for vid, _, _ in candidates]
+            )
+            for video_id, snippet, pub_dt in candidates:
+                dur = durations.get(video_id)
+                if dur is not None:
+                    if dur < min_dur:
+                        continue
+                elif is_youtube_short(video_id):
+                    continue
+
+                results.append({
+                    "video_id": video_id,
+                    "title": snippet.get("title", "").strip(),
+                    "description": snippet.get("description", "").strip(),
+                    "channel": channel_name,
+                    "channel_handle": channel_handle,
+                    "published_at": pub_dt.isoformat() if pub_dt else "",
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "source": "youtube_api",
+                    "duration_seconds": dur,
+                })
+                if len(results) >= max_per_channel:
+                    break
+
+        page_token = pl_resp.get("nextPageToken")
+        if (
+            len(results) >= max_per_channel
+            or not page_token
+            or (page_dates and page_dates[-1] < cutoff_dt)
+        ):
             break
 
     return channel_name, results
@@ -239,7 +339,7 @@ def fetch_channel_videos_rss(channel_handle, cutoff_dt, max_per_channel=3):
     return channel_name, results
 
 
-def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None):
+def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None, min_duration_seconds=None):
     """Fetch recent long-form videos across all channels in channels.txt."""
     channels = load_channels(channels_file)
     if not channels:
@@ -247,12 +347,18 @@ def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None):
         return []
 
     cutoff_dt = datetime.now(timezone.utc) - timedelta(days=days)
+    min_dur = get_min_duration_seconds(min_duration_seconds)
     use_api = is_api_key_configured()
     api_key = os.getenv("YOUTUBE_API_KEY", "").strip() if use_api else ""
 
     mode_label = "YouTube Data API v3（RSS 兜底）" if use_api else "YouTube 免费 RSS（未配置 API Key）"
+    filter_label = (
+        f"过滤 Shorts 与 <{min_dur // 60} 分钟短视频"
+        if use_api and min_dur > 0
+        else "过滤 Shorts"
+    )
     print(f"抓取引擎：{mode_label}")
-    print(f"筛选窗口：过去 {days} 天（每频道最多 {max_per_channel} 条长视频，过滤 Shorts）")
+    print(f"筛选窗口：过去 {days} 天（每频道最多 {max_per_channel} 条长视频，{filter_label}）")
     print("=" * 60)
 
     all_videos = []
@@ -262,7 +368,7 @@ def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None):
         if use_api and api_key:
             try:
                 channel_name, videos = fetch_channel_videos_api(
-                    api_key, handle, cutoff_dt, max_per_channel
+                    api_key, handle, cutoff_dt, max_per_channel, min_dur
                 )
             except Exception as exc:
                 print(f"  ⚠ API 查询失败（{str(exc)[:100]}），降级到 RSS...")
@@ -277,7 +383,9 @@ def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None):
         if channel_name:
             print(f"  频道：{channel_name} → 命中 {len(videos)} 条")
             for v in videos:
-                print(f"    • {v['title'][:70]} ({v['published_at'][:10]})")
+                dur = v.get("duration_seconds")
+                dur_tag = f", {dur // 60}min" if isinstance(dur, int) else ""
+                print(f"    • {v['title'][:70]} ({v['published_at'][:10]}{dur_tag})")
             all_videos.extend(videos)
         else:
             print("  ✗ 未找到该频道或抓取失败")
