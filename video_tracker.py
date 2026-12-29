@@ -29,12 +29,6 @@ def save_processed_videos(data, tracker_file=None):
         f.write("\n")
 
 
-def is_video_processed(video_id, tracker_file=None):
-    """Check whether a video ID has already been processed."""
-    data = load_processed_videos(tracker_file)
-    return video_id in data["videos"]
-
-
 def filter_new_videos(videos, tracker_file=None):
     """Return only videos whose video_id has not yet been processed."""
     processed = load_processed_videos(tracker_file)["videos"]

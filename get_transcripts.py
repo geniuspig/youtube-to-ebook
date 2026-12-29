@@ -1,10 +1,9 @@
 """
 Part 2: Extract Transcripts from YouTube Videos.
-Default fallback chain (zero extra keys required when not blocked):
-  1. youtube-transcript-api
-  2. yt-dlp subtitle extraction
-  3. Supadata API (optional cloud IP fallback via SUPADATA_API_KEY)
-Set TRANSCRIPT_PROVIDER=supadata to prioritize Supadata on cloud hosts.
+Default fallback chain (TRANSCRIPT_PROVIDER=auto):
+  - When SUPADATA_API_KEY is configured: Supadata -> youtube-transcript-api -> yt-dlp
+  - Otherwise: youtube-transcript-api -> yt-dlp
+Set TRANSCRIPT_PROVIDER=free (or local) to prioritize free engines first.
 """
 
 import html
@@ -161,7 +160,13 @@ def get_transcript(video_id):
     Returns (transcript_text, source_name) or (None, None).
     """
     provider = os.getenv("TRANSCRIPT_PROVIDER", "auto").strip().lower()
-    if provider == "supadata":
+    if provider in ("free", "local"):
+        chain = [
+            ("youtube_transcript_api", fetch_via_youtube_transcript_api),
+            ("yt_dlp", fetch_via_yt_dlp),
+            ("supadata", fetch_via_supadata),
+        ]
+    elif provider == "supadata" or (provider == "auto" and _is_supadata_configured()):
         chain = [
             ("supadata", fetch_via_supadata),
             ("youtube_transcript_api", fetch_via_youtube_transcript_api),

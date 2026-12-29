@@ -6,11 +6,41 @@ Completely decoupled from email delivery so archival always succeeds locally.
 import html
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import markdown
 from ebooklib import epub
+
+try:
+    WEEKLY_TZ = ZoneInfo("Asia/Shanghai")
+except ZoneInfoNotFoundError:
+    WEEKLY_TZ = timezone(timedelta(hours=8))
+
+
+def format_weekly_title(dt=None):
+    """Return the weekly Chinese issue title formatted as 'YYYY年第W周-AI长文周刊'."""
+    target = dt.astimezone(WEEKLY_TZ) if (dt is not None and dt.tzinfo is not None) else (dt or datetime.now(WEEKLY_TZ))
+    iso = target.isocalendar()
+    return f"{iso.year}年第{iso.week}周-AI长文周刊"
+
+
+def sanitize_filename(name):
+    """Replace filesystem-unsafe characters while preserving CJK titles."""
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n]+', "-", (name or "").strip())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip(" .-")
+    return cleaned or "AI长文周刊"
+
+
+def _unique_stem(base_dir, stem):
+    """Avoid overwriting an earlier issue built with the same weekly stem."""
+    candidate = stem
+    index = 2
+    while any((base_dir / f"{candidate}{ext}").exists() for ext in (".epub", ".html", ".json")):
+        candidate = f"{stem}_{index}"
+        index += 1
+    return candidate
 
 EPUB_CSS = """
 body {
@@ -146,7 +176,7 @@ def _build_cover_xhtml(issue_title, date_display, articles):
 <head><meta charset="utf-8"/><link rel="stylesheet" type="text/css" href="style/nav.css"/></head>
 <body>
   <div class="cover">
-    <p class="cover-tag">YOUTUBE TO EBOOK · WEEKLY DIGEST</p>
+    <p class="cover-tag">AI 长文周刊 · WEEKLY DIGEST</p>
     <h1 class="cover-title">{html.escape(issue_title)}</h1>
     <p class="cover-meta">{html.escape(date_display)} · 共 {len(articles)} 篇深度长文</p>
     <p class="cover-meta">{channels_str}</p>
@@ -228,13 +258,14 @@ def build_issue(articles, output_dir=None, issue_title=None):
     if not articles:
         raise ValueError("No articles provided to build_issue().")
 
-    now = datetime.now()
+    now = datetime.now(WEEKLY_TZ)
     date_iso = now.strftime("%Y-%m-%d")
     timestamp = now.strftime("%Y%m%d_%H%M%S")
-    title = issue_title or f"YouTube 深度长文周刊 · {date_iso}"
+    title = issue_title or format_weekly_title(now)
 
     base_dir = Path(output_dir) if output_dir else Path(__file__).resolve().parent / "newsletters"
     base_dir.mkdir(parents=True, exist_ok=True)
+    stem = _unique_stem(base_dir, sanitize_filename(title))
 
     enriched = []
     for a in articles:
@@ -243,10 +274,10 @@ def build_issue(articles, output_dir=None, issue_title=None):
         enriched.append(item)
 
     book = epub.EpubBook()
-    book.set_identifier(f"youtube-to-ebook-{timestamp}")
+    book.set_identifier(f"ai-weekly-digest-{timestamp}")
     book.set_title(title)
     book.set_language("zh-CN")
-    book.add_author("YouTube to Ebook")
+    book.add_author("AI长文周刊")
 
     nav_css = epub.EpubItem(
         uid="style_nav",
@@ -297,16 +328,16 @@ def build_issue(articles, output_dir=None, issue_title=None):
     book.add_item(epub.EpubNav())
     book.spine = [cover_page, intro_page, "nav"] + chapters
 
-    epub_name = f"youtube_digest_{now.strftime('%Y%m%d')}_{now.strftime('%H%M%S')}.epub"
+    epub_name = f"{stem}.epub"
     epub_path = base_dir / epub_name
     epub.write_epub(str(epub_path), book)
 
-    html_name = f"newsletter_{timestamp}.html"
+    html_name = f"{stem}.html"
     html_path = base_dir / html_name
     html_content = create_html_digest(enriched, title, date_iso)
     html_path.write_text(html_content, encoding="utf-8")
 
-    articles_dir = base_dir / f"articles_{timestamp}"
+    articles_dir = base_dir / f"{stem}_articles"
     articles_dir.mkdir(exist_ok=True)
     for a in enriched:
         safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", a.get("video_id", "article"))
@@ -325,7 +356,7 @@ def build_issue(articles, output_dir=None, issue_title=None):
         "epub_file": epub_name,
         "articles_dir": articles_dir.name,
     }
-    metadata_path = base_dir / f"newsletter_{timestamp}.json"
+    metadata_path = base_dir / f"{stem}.json"
     metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return {

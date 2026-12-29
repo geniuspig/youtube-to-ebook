@@ -87,11 +87,16 @@ YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 def _youtube_api_get(endpoint, api_key, params):
     """Perform a lightweight YouTube Data API v3 GET call with retry backoff."""
     query = dict(params)
-    query["key"] = api_key
+    headers = {"X-Goog-Api-Key": api_key}
     last_exc = None
     for attempt in range(3):
         try:
-            resp = requests.get(f"{YOUTUBE_API_BASE}/{endpoint}", params=query, timeout=15)
+            resp = requests.get(
+                f"{YOUTUBE_API_BASE}/{endpoint}",
+                params=query,
+                headers=headers,
+                timeout=15,
+            )
             resp.raise_for_status()
             return resp.json()
         except requests.RequestException as exc:
@@ -150,7 +155,7 @@ def resolve_channel_id_from_handle(channel_handle):
     """Resolve a YouTube @handle to its UC... channel ID by reading channel HTML."""
     handle = channel_handle.lstrip("@")
     if handle in _CHANNEL_ID_CACHE:
-        return _CHANNEL_ID_CACHE[handle], None
+        return _CHANNEL_ID_CACHE[handle]
 
     url = f"https://www.youtube.com/@{handle}"
     try:
@@ -176,7 +181,7 @@ def resolve_channel_id_from_handle(channel_handle):
     channel_name = title_match.group(1) if title_match else channel_handle
 
     if channel_id:
-        _CHANNEL_ID_CACHE[handle] = channel_id
+        _CHANNEL_ID_CACHE[handle] = (channel_id, channel_name)
     return channel_id, channel_name
 
 
@@ -282,9 +287,5 @@ def fetch_latest_videos(days=7, max_per_channel=3, channels_file=None):
     return all_videos
 
 
-def main():
-    return fetch_latest_videos()
-
-
 if __name__ == "__main__":
-    main()
+    fetch_latest_videos()

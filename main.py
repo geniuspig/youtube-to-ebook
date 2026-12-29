@@ -19,8 +19,8 @@ from dotenv import load_dotenv
 from ebook_builder import build_issue
 from get_transcripts import get_transcripts_for_videos
 from get_videos import fetch_latest_videos, is_api_key_configured, load_channels
-from send_email import is_gmail_configured, send_epub_email
 from video_tracker import filter_new_videos, get_processed_count, mark_videos_processed
+from weread_uploader import check_weread_login, is_weread_configured, qr_login, upload_epub_to_weread
 
 load_dotenv()
 
@@ -121,20 +121,82 @@ def cmd_build(args):
     if not args.no_mark_processed:
         mark_videos_processed(articles)
 
-    if args.send_email:
-        html_content = Path(result["html_path"]).read_text(encoding="utf-8")
-        send_epub_email(result["epub_path"], html_content, articles, issue_title=result["title"])
+    if not args.skip_weread:
+        try:
+            weread_res = upload_epub_to_weread(result["epub_path"])
+        except Exception as exc:
+            weread_res = {
+                "ok": False,
+                "auth_expired": False,
+                "degraded": True,
+                "reason": "unexpected_error",
+                "message": f"微信读书上传异常，已降级跳过：{type(exc).__name__}",
+            }
+        result["weread_upload"] = weread_res
+        if weread_res.get("ok"):
+            print(f"✓ {weread_res['message']}", file=sys.stderr)
+        elif weread_res.get("reason") == "not_configured":
+            print(f"ℹ {weread_res['message']}", file=sys.stderr)
+        else:
+            print(f"⚠ {weread_res['message']}", file=sys.stderr)
 
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
+def cmd_upload_weread(args):
+    if args.check:
+        res = check_weread_login()
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if args.epub_path:
+        epub_path = Path(args.epub_path)
+        if not epub_path.is_absolute():
+            epub_path = PROJECT_DIR / epub_path
+    else:
+        newsletters_dir = PROJECT_DIR / "newsletters"
+        epubs = (
+            sorted(newsletters_dir.glob("*.epub"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if newsletters_dir.exists()
+            else []
+        )
+        if not epubs:
+            res = {
+                "ok": False,
+                "auth_expired": False,
+                "degraded": True,
+                "reason": "no_epub_found",
+                "message": "newsletters/ 目录下未找到 .epub 文件，请先运行 build 或显式传入文件路径。",
+            }
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 1
+        epub_path = epubs[0]
+
+    res = upload_epub_to_weread(epub_path)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_weread_login(args):
+    qr_out = Path(args.qr_out)
+    if not qr_out.is_absolute():
+        qr_out = PROJECT_DIR / qr_out
+    creds = qr_login(qr_out=qr_out, deadline_seconds=args.timeout)
+    print(json.dumps(creds, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
 def cmd_status(_args):
     channels = load_channels()
-    supadata_set = bool(os.getenv("SUPADATA_API_KEY", "").strip() and "your_" not in os.getenv("SUPADATA_API_KEY", "").lower())
-    anthropic_set = bool(os.getenv("ANTHROPIC_API_KEY", "").strip() and "your_" not in os.getenv("ANTHROPIC_API_KEY", "").lower())
+    supadata_key = os.getenv("SUPADATA_API_KEY", "").strip()
+    supadata_set = bool(supadata_key and "your_" not in supadata_key.lower())
     newsletters_dir = PROJECT_DIR / "newsletters"
-    archives = sorted(newsletters_dir.glob("newsletter_*.json"), reverse=True) if newsletters_dir.exists() else []
+    archives = (
+        sorted(newsletters_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if newsletters_dir.exists()
+        else []
+    )
     status = {
         "channels_count": len(channels),
         "processed_videos_count": get_processed_count(),
@@ -143,8 +205,7 @@ def cmd_status(_args):
         "env": {
             "YOUTUBE_API_KEY": "configured" if is_api_key_configured() else "not set (RSS fallback active)",
             "SUPADATA_API_KEY": "configured" if supadata_set else "not set (free engines only)",
-            "GMAIL": "configured" if is_gmail_configured() else "not set (optional)",
-            "ANTHROPIC_API_KEY": "configured" if anthropic_set else "not set (zero-key mode)",
+            "WEREAD_AUTH": "configured" if is_weread_configured() else "not set (optional, WeRead upload skipped)",
         },
     }
     print(json.dumps(status, indent=2, ensure_ascii=False))
@@ -165,9 +226,19 @@ def main():
     p_build = sub.add_parser("build", help="Package Markdown articles into EPUB/HTML/MD archive")
     p_build.add_argument("--work-dir", default="work/latest", help="Staging directory")
     p_build.add_argument("--title", default=None, help="Custom issue title")
-    p_build.add_argument("--send-email", action="store_true", help="Also email the EPUB via Gmail SMTP")
     p_build.add_argument("--no-mark-processed", action="store_true", help="Do not update processed_videos.json")
+    p_build.add_argument("--skip-weread", action="store_true", help="Skip uploading EPUB to WeRead")
     p_build.set_defaults(func=cmd_build)
+
+    p_weread = sub.add_parser("upload-weread", help="Upload an EPUB to WeRead or check login status")
+    p_weread.add_argument("epub_path", nargs="?", default=None, help="Path to .epub file (default: latest in newsletters/)")
+    p_weread.add_argument("--check", action="store_true", help="Check whether WEREAD_AUTH login session is valid")
+    p_weread.set_defaults(func=cmd_upload_weread)
+
+    p_login = sub.add_parser("weread-login", help="One-time WeChat QR login to print WEREAD_AUTH JSON")
+    p_login.add_argument("--qr-out", default="work/weread_qr.jpg", help="Path to save QR image (default: work/weread_qr.jpg)")
+    p_login.add_argument("--timeout", type=int, default=300, help="QR login timeout in seconds (default: 300)")
+    p_login.set_defaults(func=cmd_weread_login)
 
     p_status = sub.add_parser("status", help="Show repo & env readiness")
     p_status.set_defaults(func=cmd_status)

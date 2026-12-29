@@ -1,10 +1,6 @@
 # Secret files - NEVER upload these!
 .env
 
-# Personal files
-FORZARA.md
-SHARE_ON_X.md
-
 # Ephemeral staging files (transcripts / draft markdown)
 work/
 
