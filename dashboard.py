@@ -782,15 +782,14 @@ elif page == "Schedule":
 
     st.markdown(f"**Recommended Schedule:** `{CLOUD_SCHEDULE_LABEL}` (US off-peak hours)")
     st.markdown("**Cloud Environment Config:** `.agents/environment.json`")
-    st.markdown("**State Persistence:** `processed_videos.json` synced via `python3 scripts/sync_state.py`")
+    st.markdown("**GitHub Delivery & State:** `newsletters/` + `processed_videos.json` synced via `python3 scripts/sync_state.py`")
 
     st.divider()
     st.markdown("Configure the following in Antigravity Cloud **Project Settings → Environment**:")
     st.code(
         "YOUTUBE_API_KEY=<your key>\n"
         "SUPADATA_API_KEY=<your key>\n"
-        "TRANSCRIPT_PROVIDER=supadata\n"
-        "GDRIVE_FOLDER_NAME=YouTube-to-Ebook",
+        "TRANSCRIPT_PROVIDER=supadata",
         language="bash",
     )
     st.caption("See README.md for the ready-to-paste Cloud Automation weekly prompt.")

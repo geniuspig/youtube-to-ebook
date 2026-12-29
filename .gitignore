@@ -8,10 +8,8 @@ SHARE_ON_X.md
 # Ephemeral staging files (transcripts / draft markdown)
 work/
 
-# Generated archives
-*.epub
+# Logs
 logs/
-newsletters/
 
 # Python
 __pycache__/
