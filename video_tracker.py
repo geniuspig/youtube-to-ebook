@@ -1,92 +1,79 @@
 """
-Video Tracker: Keeps track of which videos have already been processed.
-This prevents sending duplicate articles for the same video.
+Video Tracker: Keeps track of processed YouTube video IDs to avoid duplicates.
+Uses UTF-8 JSON so Chinese and Unicode titles serialize cleanly.
 """
 
-import os
 import json
-from datetime import datetime
+import os
+from datetime import datetime, timezone
 
-# File to store processed video IDs
-TRACKER_FILE = os.path.join(os.path.dirname(__file__), "processed_videos.json")
+TRACKER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "processed_videos.json")
 
 
-def load_processed_videos():
-    """
-    Load the list of already-processed video IDs from file.
-    """
-    if os.path.exists(TRACKER_FILE):
-        with open(TRACKER_FILE, "r") as f:
-            return json.load(f)
+def load_processed_videos(tracker_file=None):
+    """Load the processed videos dictionary from disk."""
+    path = tracker_file or TRACKER_FILE
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict) and "videos" in data:
+                return data
     return {"videos": {}}
 
 
-def save_processed_videos(data):
-    """
-    Save the processed videos list to file.
-    """
-    with open(TRACKER_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+def save_processed_videos(data, tracker_file=None):
+    """Save the processed videos dictionary to disk."""
+    path = tracker_file or TRACKER_FILE
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
 
 
-def is_video_processed(video_id):
-    """
-    Check if a video has already been processed.
-    """
-    data = load_processed_videos()
+def is_video_processed(video_id, tracker_file=None):
+    """Check whether a video ID has already been processed."""
+    data = load_processed_videos(tracker_file)
     return video_id in data["videos"]
 
 
-def mark_video_processed(video_id, title, channel):
-    """
-    Mark a video as processed so we don't send it again.
-    """
-    data = load_processed_videos()
-    data["videos"][video_id] = {
-        "title": title,
-        "channel": channel,
-        "processed_at": datetime.now().isoformat()
-    }
-    save_processed_videos(data)
-
-
-def filter_new_videos(videos):
-    """
-    Filter out videos that have already been processed.
-    Returns only new videos.
-    """
+def filter_new_videos(videos, tracker_file=None):
+    """Return only videos whose video_id has not yet been processed."""
+    processed = load_processed_videos(tracker_file)["videos"]
     new_videos = []
 
     for video in videos:
-        if is_video_processed(video["video_id"]):
-            print(f"  ⏭ Skipping (already processed): {video['title'][:50]}...")
+        vid = video["video_id"]
+        if vid in processed:
+            print(f"  ⏭ 跳过（已处理）: {video['title'][:55]}")
         else:
             new_videos.append(video)
 
     return new_videos
 
 
-def mark_videos_processed(videos):
-    """
-    Mark multiple videos as processed after successfully sending newsletter.
-    """
+def mark_videos_processed(videos, tracker_file=None):
+    """Mark a batch of videos as processed after a successful EPUB build."""
+    if not videos:
+        return
+    data = load_processed_videos(tracker_file)
+    now_iso = datetime.now(timezone.utc).isoformat()
     for video in videos:
-        mark_video_processed(video["video_id"], video["title"], video["channel"])
+        data["videos"][video["video_id"]] = {
+            "title": video.get("title", ""),
+            "channel": video.get("channel", ""),
+            "published_at": video.get("published_at", ""),
+            "processed_at": now_iso,
+        }
+    save_processed_videos(data, tracker_file)
 
 
-def get_processed_count():
-    """
-    Get the total number of videos we've processed.
-    """
-    data = load_processed_videos()
-    return len(data["videos"])
+def get_processed_count(tracker_file=None):
+    """Return the total number of tracked processed videos."""
+    return len(load_processed_videos(tracker_file)["videos"])
 
 
-# Utility to view/manage processed videos
 if __name__ == "__main__":
     data = load_processed_videos()
     print(f"Total processed videos: {len(data['videos'])}\n")
-
     for video_id, info in data["videos"].items():
-        print(f"• {info['channel']}: {info['title'][:50]}")
-        print(f"  Processed: {info['processed_at']}\n")
+        print(f"• {info.get('channel', '')}: {info.get('title', '')[:60]} ({video_id})")
+        print(f"  Processed: {info.get('processed_at', '')}\n")

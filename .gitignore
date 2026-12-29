@@ -5,8 +5,10 @@
 FORZARA.md
 SHARE_ON_X.md
 
-# Generated files
-processed_videos.json
+# Ephemeral staging files (transcripts / draft markdown)
+work/
+
+# Generated archives
 *.epub
 logs/
 newsletters/

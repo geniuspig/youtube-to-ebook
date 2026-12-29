@@ -1,137 +1,221 @@
 """
-Part 2: Extract Transcripts from YouTube Videos
-This script uses the Supadata API to fetch transcripts reliably.
-Unlike the youtube-transcript-api library, Supadata doesn't get blocked by YouTube.
+Part 2: Extract Transcripts from YouTube Videos.
+Default fallback chain (zero extra keys required when not blocked):
+  1. youtube-transcript-api
+  2. yt-dlp subtitle extraction
+  3. Supadata API (optional cloud IP fallback via SUPADATA_API_KEY)
+Set TRANSCRIPT_PROVIDER=supadata to prioritize Supadata on cloud hosts.
 """
 
+import html
 import os
+import re
+import subprocess
+import sys
+import tempfile
 import time
+from pathlib import Path
+
 import requests
 from dotenv import load_dotenv
 
-# Load the API key from .env file
 load_dotenv()
-SUPADATA_API_KEY = os.getenv("SUPADATA_API_KEY")
 
-# Supadata API endpoint for transcripts (works for YouTube, TikTok, Instagram, etc.)
 SUPADATA_TRANSCRIPT_URL = "https://api.supadata.ai/v1/transcript"
+PREFERRED_LANGUAGES = ["en", "en-US", "en-GB", "zh-Hans", "zh-CN", "zh-Hant", "zh"]
+
+
+def _is_supadata_configured():
+    key = os.getenv("SUPADATA_API_KEY", "").strip()
+    return bool(key and "your_" not in key.lower())
+
+
+def fetch_via_youtube_transcript_api(video_id):
+    """Fetch transcript using youtube-transcript-api (v1.x instance API)."""
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+    except ImportError:
+        return None, "youtube-transcript-api not installed"
+
+    try:
+        ytt_api = YouTubeTranscriptApi()
+        transcript = None
+        try:
+            transcript = ytt_api.fetch(video_id, languages=PREFERRED_LANGUAGES)
+        except Exception:
+            transcript_list = ytt_api.list(video_id)
+            for item in transcript_list:
+                transcript = item.fetch()
+                break
+        if not transcript:
+            return None, "no transcript available"
+
+        parts = []
+        for entry in transcript:
+            text = entry.text if hasattr(entry, "text") else entry.get("text", "")
+            text = html.unescape(str(text)).replace("\n", " ").strip()
+            if text:
+                parts.append(text)
+        joined = " ".join(parts).strip()
+        if joined:
+            return joined, None
+        return None, "empty transcript"
+    except Exception as exc:
+        return None, str(exc)[:180]
+
+
+def _parse_vtt_to_text(vtt_content):
+    """Strip WebVTT headers, timestamps, HTML tags, and consecutive duplicate lines."""
+    lines = []
+    prev = ""
+    for raw in vtt_content.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE", "STYLE")):
+            continue
+        if "-->" in line or re.match(r"^\d+$", line):
+            continue
+        line = re.sub(r"<[^>]+>", "", line)
+        line = html.unescape(line).strip()
+        if not line or line == prev:
+            continue
+        if prev and line.startswith(prev):
+            lines[-1] = line
+        else:
+            lines.append(line)
+        prev = line
+    return re.sub(r"\s+", " ", " ".join(lines)).strip()
+
+
+def fetch_via_yt_dlp(video_id):
+    """Fetch subtitles using yt-dlp into a temporary directory."""
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_tmpl = str(Path(tmpdir) / "%(id)s.%(ext)s")
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "--skip-download",
+            "--no-warnings",
+            "--write-auto-sub",
+            "--write-sub",
+            "--sub-langs", "en.*,en,zh-Hans,zh.*",
+            "--sub-format", "vtt",
+            "-o", out_tmpl,
+            url,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            return None, "yt-dlp timed out"
+        except Exception as exc:
+            return None, str(exc)[:180]
+
+        vtt_files = sorted(Path(tmpdir).glob("*.vtt"))
+        if not vtt_files:
+            err = (proc.stderr or proc.stdout or "no subtitles found").strip()
+            return None, err[:180]
+
+        # Prefer English manual/auto subtitles if multiple files exist
+        preferred = sorted(
+            vtt_files,
+            key=lambda p: (0 if ".en" in p.name else 1, len(p.name)),
+        )[0]
+        text = _parse_vtt_to_text(preferred.read_text(encoding="utf-8", errors="ignore"))
+        if text:
+            return text, None
+        return None, "parsed vtt was empty"
+
+
+def fetch_via_supadata(video_id):
+    """Optional cloud fallback: fetch transcript via Supadata API."""
+    api_key = os.getenv("SUPADATA_API_KEY", "").strip()
+    if not _is_supadata_configured():
+        return None, "SUPADATA_API_KEY not configured"
+
+    try:
+        resp = requests.get(
+            SUPADATA_TRANSCRIPT_URL,
+            params={"url": f"https://www.youtube.com/watch?v={video_id}", "text": "true"},
+            headers={"x-api-key": api_key},
+            timeout=60,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("content"):
+                return str(data["content"]).strip(), None
+            segments = data.get("transcript") or []
+            if segments:
+                joined = " ".join(seg.get("text", "") for seg in segments).strip()
+                if joined:
+                    return joined, None
+            return None, "empty supadata response"
+        return None, f"supadata HTTP {resp.status_code}"
+    except Exception as exc:
+        return None, str(exc)[:180]
 
 
 def get_transcript(video_id):
     """
-    Get the transcript for a YouTube video using Supadata API.
-
-    How it works:
-    - We send the video URL to Supadata's API
-    - They fetch the transcript (they have infrastructure that doesn't get blocked)
-    - We get back clean text with timestamps
-
-    Returns the full text of everything said in the video, or None if unavailable.
+    Fetch transcript with automatic engine fallback.
+    Returns (transcript_text, source_name) or (None, None).
     """
-    # Check if API key is configured
-    if not SUPADATA_API_KEY or SUPADATA_API_KEY == "your_supadata_api_key_here":
-        print("  ⚠ SUPADATA_API_KEY not set in .env file")
-        return None
+    provider = os.getenv("TRANSCRIPT_PROVIDER", "auto").strip().lower()
+    if provider == "supadata":
+        chain = [
+            ("supadata", fetch_via_supadata),
+            ("youtube_transcript_api", fetch_via_youtube_transcript_api),
+            ("yt_dlp", fetch_via_yt_dlp),
+        ]
+    else:
+        chain = [
+            ("youtube_transcript_api", fetch_via_youtube_transcript_api),
+            ("yt_dlp", fetch_via_yt_dlp),
+            ("supadata", fetch_via_supadata),
+        ]
 
-    try:
-        # Build the YouTube URL from the video ID
-        youtube_url = f"https://www.youtube.com/watch?v={video_id}"
+    errors = []
+    for name, fn in chain:
+        if name == "supadata" and not _is_supadata_configured():
+            continue
+        text, err = fn(video_id)
+        if text:
+            return text, name
+        errors.append(f"{name}: {err}")
 
-        # Make the API request to Supadata
-        # The 'text' format gives us just the plain text (no timestamps)
-        response = requests.get(
-            SUPADATA_TRANSCRIPT_URL,
-            params={
-                "url": youtube_url,
-                "text": "true"  # Get plain text instead of timestamped segments
-            },
-            headers={
-                "x-api-key": SUPADATA_API_KEY
-            },
-            timeout=60  # Transcripts can take a moment for long videos
-        )
-
-        # Check if the request was successful
-        if response.status_code == 200:
-            data = response.json()
-
-            # The API returns content in the 'content' field when using text=true
-            # Or 'transcript' field with segments when not using text=true
-            if "content" in data and data["content"]:
-                return data["content"].strip()
-            elif "transcript" in data:
-                # If we got segments, combine them into full text
-                segments = data["transcript"]
-                if segments:
-                    full_text = " ".join(seg.get("text", "") for seg in segments)
-                    return full_text.strip()
-
-            print(f"  ⚠ No transcript content in response")
-            return None
-
-        elif response.status_code == 404:
-            print(f"  ⚠ No transcript available for this video")
-            return None
-        elif response.status_code == 401:
-            print(f"  ⚠ Invalid Supadata API key")
-            return None
-        elif response.status_code == 429:
-            print(f"  ⚠ Rate limit exceeded - try again later")
-            return None
-        else:
-            print(f"  ⚠ API error: {response.status_code} - {response.text[:200]}")
-            return None
-
-    except requests.exceptions.Timeout:
-        print(f"  ⚠ Request timed out")
-        return None
-    except Exception as e:
-        print(f"  ⚠ Error getting transcript: {e}")
-        return None
+    if errors:
+        print(f"    ✗ 所有字幕引擎均失败 → {' | '.join(errors)}")
+    return None, None
 
 
-def get_transcripts_for_videos(videos):
-    """
-    Get transcripts for a list of videos.
-    Takes the video list from get_videos.py and adds transcripts.
-    """
-    print("\nExtracting transcripts via Supadata API...\n")
-    print("=" * 60)
-
+def get_transcripts_for_videos(videos, delay=1.5):
+    """Fetch transcripts for a list of video dicts and keep only those with text."""
+    print("\n开始提取视频字幕（自动双引擎兜底）...\n" + "=" * 60)
+    ready = []
     for i, video in enumerate(videos):
-        print(f"Getting transcript: {video['title'][:50]}...")
-
-        transcript = get_transcript(video["video_id"])
-
-        if transcript:
-            video["transcript"] = transcript
-            word_count = len(transcript.split())
-            print(f"  ✓ Got {word_count} words\n")
+        print(f"[{i + 1}/{len(videos)}] {video['title'][:60]}...")
+        text, source = get_transcript(video["video_id"])
+        if text:
+            video["transcript"] = text
+            video["transcript_source"] = source
+            words = len(text.split())
+            print(f"    ✓ 成功（{source}，约 {words} 词 / {len(text)} 字符）")
+            ready.append(video)
         else:
             video["transcript"] = None
-            print(f"  ✗ No transcript available\n")
-
-        # Small delay between requests to be nice to the API
-        if i < len(videos) - 1:
-            time.sleep(1)
-
-    # Filter out videos without transcripts
-    videos_with_transcripts = [v for v in videos if v.get("transcript")]
+            video["transcript_source"] = None
+        if i < len(videos) - 1 and delay > 0:
+            time.sleep(delay)
 
     print("=" * 60)
-    print(f"Got transcripts for {len(videos_with_transcripts)} of {len(videos)} videos")
+    print(f"字幕提取完成：{len(ready)} / {len(videos)} 条可用。")
+    return ready
 
-    return videos_with_transcripts
 
-
-# Test it standalone
 if __name__ == "__main__":
-    # Test with a sample video
-    test_video_id = "dQw4w9WgXcQ"  # Rick Astley - Never Gonna Give You Up
-    print("Testing Supadata transcript extraction...")
-    print(f"API Key configured: {'Yes' if SUPADATA_API_KEY and SUPADATA_API_KEY != 'your_supadata_api_key_here' else 'No'}")
-    transcript = get_transcript(test_video_id)
-    if transcript:
-        print(f"Got transcript! First 200 chars:\n{transcript[:200]}...")
+    sample_id = sys.argv[1] if len(sys.argv) > 1 else "dQw4w9WgXcQ"
+    txt, src = get_transcript(sample_id)
+    if txt:
+        print(f"OK via {src}: {len(txt)} chars\n{txt[:240]}...")
     else:
-        print("Failed to get transcript")
+        print("FAILED to fetch transcript")

@@ -1,7 +1,6 @@
-google-api-python-client
 python-dotenv
 youtube-transcript-api
-anthropic
+yt-dlp
 markdown
 ebooklib
 requests

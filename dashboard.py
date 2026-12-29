@@ -13,11 +13,11 @@ from pathlib import Path
 
 # Paths
 PROJECT_DIR = Path(__file__).parent
-CHANNELS_FILE = PROJECT_DIR / "get_videos.py"
-PROMPT_FILE = PROJECT_DIR / "write_articles.py"
+CHANNELS_FILE = PROJECT_DIR / "channels.txt"
+PROMPT_FILE = PROJECT_DIR / "prompts" / "article_prompt.md"
 TRACKER_FILE = PROJECT_DIR / "processed_videos.json"
 NEWSLETTERS_DIR = PROJECT_DIR / "newsletters"
-PLIST_FILE = Path.home() / "Library/LaunchAgents/com.youtube.newsletter.plist"
+SIDECAR_FILE = Path.home() / ".gemini" / "config" / "sidecars" / "youtube-to-ebook" / "sidecar.json"
 
 # Create newsletters directory if it doesn't exist
 NEWSLETTERS_DIR.mkdir(exist_ok=True)
@@ -420,38 +420,30 @@ st.markdown("""
 # ============================================
 
 def get_channels():
-    """Extract channel handles from the Python file."""
-    with open(CHANNELS_FILE) as f:
-        content = f.read()
-
-    match = re.search(r'CHANNELS\s*=\s*\[(.*?)\]', content, re.DOTALL)
-    if not match:
+    """Read channel handles from channels.txt."""
+    if not CHANNELS_FILE.exists():
         return []
-
-    channels_block = match.group(1)
-    handles = re.findall(r'["\'](@[\w]+)["\']', channels_block)
+    handles = []
+    for raw in CHANNELS_FILE.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            handles.append(line if line.startswith("@") else f"@{line}")
     return handles
 
 
 def save_channels(channels):
-    """Save channels back to the Python file."""
-    with open(CHANNELS_FILE) as f:
-        content = f.read()
-
-    channels_str = "CHANNELS = [\n"
-    for ch in channels:
-        channels_str += f'    "{ch}",\n'
-    channels_str += "]"
-
-    content = re.sub(
-        r'CHANNELS\s*=\s*\[.*?\]',
-        channels_str,
-        content,
-        flags=re.DOTALL
-    )
-
-    with open(CHANNELS_FILE, "w") as f:
-        f.write(content)
+    """Save channel handles back to channels.txt, preserving header comments."""
+    comments = []
+    if CHANNELS_FILE.exists():
+        for raw in CHANNELS_FILE.read_text(encoding="utf-8").splitlines():
+            if raw.strip().startswith("#"):
+                comments.append(raw)
+            else:
+                break
+    if not comments:
+        comments = ["# YouTube 频道列表（每行一个 @handle，以 # 开头的行会被忽略）"]
+    body = comments + [""] + list(channels)
+    CHANNELS_FILE.write_text("\n".join(body) + "\n", encoding="utf-8")
 
 
 def extract_handle_from_url(url_or_handle):
@@ -482,53 +474,17 @@ def extract_handle_from_url(url_or_handle):
     return None
 
 
-def get_schedule():
-    """Read current schedule from plist."""
-    if PLIST_FILE.exists():
-        with open(PLIST_FILE) as f:
-            content = f.read()
-
-        weekday = 3
-        hour = 7
-
-        weekday_match = re.search(r'<key>Weekday</key>\s*<integer>(\d+)</integer>', content)
-        if weekday_match:
-            weekday = int(weekday_match.group(1))
-
-        hour_match = re.search(r'<key>Hour</key>\s*<integer>(\d+)</integer>', content)
-        if hour_match:
-            hour = int(hour_match.group(1))
-
-        return weekday, hour
-    return 3, 7
-
-
-def save_schedule(weekday, hour):
-    """Save schedule to plist and reload."""
-    if PLIST_FILE.exists():
-        with open(PLIST_FILE) as f:
-            content = f.read()
-
-        content = re.sub(
-            r'(<key>Weekday</key>\s*<integer>)\d+(</integer>)',
-            f'\\g<1>{weekday}\\2',
-            content
-        )
-        content = re.sub(
-            r'(<key>Hour</key>\s*<integer>)\d+(</integer>)',
-            f'\\g<1>{hour}\\2',
-            content
-        )
-
-        with open(PLIST_FILE, "w") as f:
-            f.write(content)
-
-        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(PLIST_FILE)],
-                      capture_output=True)
-        subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(PLIST_FILE)],
-                      capture_output=True)
-        return True
-    return False
+def get_schedule_info():
+    """Read schedule cron string from Antigravity sidecar.json if present."""
+    if SIDECAR_FILE.exists():
+        try:
+            data = json.loads(SIDECAR_FILE.read_text(encoding="utf-8"))
+            args = data.get("args", [])
+            cron = args[0] if args else "CRON_TZ=Asia/Shanghai 0 16 * * 0"
+            return cron, True
+        except Exception:
+            pass
+    return "CRON_TZ=Asia/Shanghai 0 16 * * 0", False
 
 
 def get_newsletters():
@@ -580,25 +536,21 @@ if page == "Generate":
     col_left, col_center, col_right = st.columns([1, 2, 1])
 
     with col_center:
-        if st.button("Generate & Send Newsletter", type="primary", use_container_width=True):
-            with st.spinner("Crafting your newsletter..."):
+        if st.button("Fetch Latest Videos & Transcripts", type="primary", use_container_width=True):
+            with st.spinner("Fetching recent videos and transcripts..."):
                 try:
-                    # Note: If this fails with ModuleNotFoundError, replace "python3" with your full Python path
-                    # Find it by running: which python3
                     result = subprocess.run(
-                        ["python3", str(PROJECT_DIR / "main.py")],
+                        ["python3", str(PROJECT_DIR / "main.py"), "fetch", "--work-dir", "work/weekly"],
                         capture_output=True,
                         text=True,
                         cwd=str(PROJECT_DIR),
                         timeout=600
                     )
 
-                    if "Newsletter sent successfully" in result.stdout:
-                        st.success("Newsletter sent! Check your inbox.")
-                    elif "No new videos" in result.stdout:
-                        st.info("No new videos to process. All caught up!")
+                    if result.returncode == 0:
+                        st.success("Fetch complete! Open Antigravity to write Chinese long-reads and build EPUB.")
                     else:
-                        st.warning("Completed with notes. See log below.")
+                        st.warning("Completed with errors. See log below.")
 
                     with st.expander("View Output Log"):
                         st.code(result.stdout + result.stderr, language="text")
@@ -608,7 +560,7 @@ if page == "Generate":
                 except Exception as e:
                     st.error(f"Error: {e}")
 
-        st.caption("Fetches new videos, writes articles with AI, and sends to your inbox")
+        st.caption("Zero-AI-key mode: Python fetches transcripts; Antigravity AI writes articles and builds EPUB")
 
     # Stats at the bottom
     st.markdown("<br><br>", unsafe_allow_html=True)
@@ -617,24 +569,24 @@ if page == "Generate":
     col1, col2, col3 = st.columns(3)
 
     if TRACKER_FILE.exists():
-        with open(TRACKER_FILE) as f:
+        with open(TRACKER_FILE, encoding="utf-8") as f:
             data = json.load(f)
         video_count = len(data.get("videos", {}))
     else:
         video_count = 0
 
     channels = get_channels()
-    weekday, hour = get_schedule()
-    days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    cron_str, has_sidecar = get_schedule_info()
 
     with col1:
-        st.metric("Articles Sent", video_count)
+        st.metric("Videos Processed", video_count)
 
     with col2:
         st.metric("Channels", len(channels))
 
     with col3:
-        st.metric("Next Run", f"{days[weekday]} {hour}:00")
+        st.metric("Automation", "Configured" if has_sidecar else "Not Setup")
+        st.caption(cron_str)
 
 # ============================================
 # PAGE: Channels
@@ -721,28 +673,21 @@ elif page == "Channels":
 # ============================================
 elif page == "Writing Style":
     st.markdown("## Writing Style")
-    st.write("Customize how Claude AI writes your articles.")
+    st.write("Edit `prompts/article_prompt.md` used by Antigravity AI to write Chinese magazine-style articles.")
 
-    with open(PROMPT_FILE) as f:
-        content = f.read()
+    current_prompt = PROMPT_FILE.read_text(encoding="utf-8") if PROMPT_FILE.exists() else ""
 
-    match = re.search(r'prompt = f"""(.+?)"""', content, re.DOTALL)
+    new_prompt = st.text_area(
+        "Article prompt",
+        value=current_prompt,
+        height=450,
+        label_visibility="collapsed"
+    )
 
-    if match:
-        current_prompt = match.group(1)
-
-        new_prompt = st.text_area(
-            "Article prompt",
-            value=current_prompt,
-            height=450,
-            label_visibility="collapsed"
-        )
-
-        if st.button("Save Changes", type="primary"):
-            new_content = content[:match.start(1)] + new_prompt + content[match.end(1):]
-            with open(PROMPT_FILE, "w") as f:
-                f.write(new_content)
-            st.success("Writing style saved!")
+    if st.button("Save Changes", type="primary"):
+        PROMPT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PROMPT_FILE.write_text(new_prompt, encoding="utf-8")
+        st.success("Writing style saved to prompts/article_prompt.md!")
 
 # ============================================
 # PAGE: Archive
@@ -845,46 +790,20 @@ elif page == "Archive":
 # ============================================
 elif page == "Schedule":
     st.markdown("## Schedule")
-    st.write("Set when your newsletter runs automatically.")
+    st.write("This project uses Antigravity Scheduled Automation (zero AI API key required).")
 
-    weekday, hour = get_schedule()
-    days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        new_day = st.selectbox(
-            "Day",
-            options=list(range(7)),
-            format_func=lambda x: days[x],
-            index=weekday
-        )
-
-    with col2:
-        new_hour = st.selectbox(
-            "Time",
-            options=list(range(24)),
-            format_func=lambda x: f"{x:02d}:00" + (" AM" if x < 12 else " PM"),
-            index=hour
-        )
-
-    st.markdown(f"**Currently scheduled:** {days[weekday]} at {hour:02d}:00")
-
-    if new_day != weekday or new_hour != hour:
-        st.markdown(f"**New schedule:** {days[new_day]} at {new_hour:02d}:00")
-
-        if st.button("Update Schedule", type="primary"):
-            if save_schedule(new_day, new_hour):
-                st.success(f"Updated to {days[new_day]} at {new_hour:02d}:00!")
-            else:
-                st.error("Couldn't update schedule")
+    cron_str, has_sidecar = get_schedule_info()
+    st.markdown(f"**Schedule:** `{cron_str}` (Sundays 16:00 Asia/Shanghai — US off-peak hours)")
+    st.markdown(f"**Sidecar Config:** `{SIDECAR_FILE}`")
+    st.markdown(f"**Status:** {'File present (check Automations dashboard to verify Enabled state)' if has_sidecar else 'Not generated yet'}")
 
     st.divider()
-
-    st.caption("Your Mac must be awake at the scheduled time for the newsletter to run automatically.")
+    st.markdown("Run this command to generate/refresh the Antigravity automation config:")
+    st.code("python3 scripts/setup_automation.py", language="bash")
+    st.caption("After generating, enable 'YouTube to Ebook Weekly' in the Antigravity Automations dashboard.")
 
 # ============================================
 # Footer
 # ============================================
 st.markdown("---")
-st.caption("The Digest • Powered by Claude AI")
+st.caption("The Digest • Powered by Antigravity AI")

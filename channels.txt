@@ -1,0 +1,11 @@
+# YouTube 频道列表（每行一个 @handle，以 # 开头的行会被忽略）
+# 添加或删除频道后，下次定时任务执行 git pull 即会自动生效。
+
+@LatentSpacePod
+@ycombinator
+@a16z
+@RedpointAI
+@EveryInc
+@DataDrivenNYC
+@NoPriorsPodcast
+@DwarkeshPatel
