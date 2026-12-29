@@ -1,22 +1,22 @@
 """
 WeRead E-ink API EPUB Uploader (Scheme B).
 
-Uses WeRead's e-ink/mobile API (https://i.weread.qq.com) with long-lived
+Uses WeRead's e-ink/mobile API (https://i.weread.qq.com) for long-lived
 credentials (vid, deviceId, refreshToken) stored in the WEREAD_AUTH env var
 as compact JSON:
   {"vid":"...","deviceId":"...","refreshToken":"..."}
 
 Flow:
   - One-time QR login: python3 main.py weread-login
-      1. GET  /wxticket?nonceStr=weread
+      1. GET  i.weread.qq.com/wxticket?nonceStr=weread
       2. GET  open.weixin.qq.com/connect/sdk/qrconnect  (official QR image)
       3. Poll long.open.weixin.qq.com/connect/l/qrconnect
-      4. POST /login (isFromQrcode=1) -> {vid, deviceId, refreshToken}
-  - Upload per run:
-      1. POST /login (refreshToken) -> fresh accessToken
-      2. GET  /cos/getcredential    -> temporary Tencent Cloud COS credentials
+      4. POST i.weread.qq.com/login (isFromQrcode=1) -> {vid, deviceId, refreshToken}
+  - Upload per run (verified hybrid flow):
+      1. POST i.weread.qq.com/login (refreshToken) -> fresh accessToken
+      2. GET  weread.qq.com/web/cos/getcredential (Cookie: wr_vid, wr_skey)
       3. PUT  <bucket>.cos.accelerate.myqcloud.com/<ObjectName> (COS v5 auth)
-      4. POST /cos/notify           -> register EPUB on bookshelf
+      4. POST weread.qq.com/web/cos/notify (JSON body) -> register EPUB on bookshelf
 
 Degrades gracefully on missing, expired, or challenged logins (never raises
 from upload_epub_to_weread / check_weread_login so callers never block).
@@ -55,6 +55,22 @@ EINK_VERSION_HEADERS = {
     "channelId": "900",
     "User-Agent": "WeRead/2.1.2 WRBrand/Onyx wr_eink Dalvik/2.1.0 (Linux; U; Android 11; BOOX Build/onyx)",
 }
+
+WEB_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def _web_cos_headers(vid, access_token):
+    return {
+        "User-Agent": WEB_USER_AGENT,
+        "Origin": WEREAD_WEB_ORIGIN,
+        "Referer": f"{WEREAD_WEB_ORIGIN}/web/upload",
+        "Accept": "application/json, text/plain, */*",
+        "Cookie": f"wr_vid={vid}; wr_skey={access_token}",
+    }
+
 
 AUTH_ERROR_CODES = {-2010, -2012, -2013}
 CHALLENGE_ERROR_CODE = -2041
@@ -632,17 +648,13 @@ def upload_epub_to_weread(epub_path, auth_raw=None):
         if token_err:
             return token_err
 
-        api_headers = {
-            **EINK_VERSION_HEADERS,
-            "vid": token_info["vid"],
-            "accessToken": token_info["accessToken"],
-        }
+        web_headers = _web_cos_headers(token_info["vid"], token_info["accessToken"])
 
-        # Step 2: Request temporary Tencent Cloud COS credentials
+        # Step 2: Request temporary Tencent Cloud COS credentials (web endpoint avoids e-ink -2003)
         cred_resp = requests.get(
-            f"{WEREAD_API_BASE}/cos/getcredential",
+            f"{WEREAD_WEB_ORIGIN}/web/cos/getcredential",
             params={"name": path.stem, "from": ""},
-            headers=api_headers,
+            headers=web_headers,
             allow_redirects=False,
             timeout=30,
         )
@@ -716,10 +728,9 @@ def upload_epub_to_weread(epub_path, auth_raw=None):
 
         # Step 4: Notify WeRead backend to register the uploaded book on bookshelf
         notify_resp = requests.post(
-            f"{WEREAD_API_BASE}/cos/notify",
-            params={"name": path.name, "path": object_name, "cancel": "0"},
-            headers={**api_headers, "Content-Type": "application/json; charset=UTF-8"},
-            json={},
+            f"{WEREAD_WEB_ORIGIN}/web/cos/notify",
+            headers={**web_headers, "Content-Type": "application/json; charset=UTF-8"},
+            json={"name": path.name, "path": object_name, "cancel": 0},
             allow_redirects=False,
             timeout=30,
         )
