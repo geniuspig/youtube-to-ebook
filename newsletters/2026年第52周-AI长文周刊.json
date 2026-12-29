@@ -1,0 +1,61 @@
+{
+  "title": "2026年第52周-AI长文周刊",
+  "date": "2026-12-29",
+  "timestamp": "20261229_210942",
+  "article_count": 11,
+  "channels": [
+    "Latent Space",
+    "Latent Space",
+    "Every",
+    "Dwarkesh Patel",
+    "a16z",
+    "Y Combinator",
+    "No Priors: AI, Machine Learning, Tech, & Startups",
+    "Every",
+    "Every",
+    "Latent Space",
+    "a16z"
+  ],
+  "titles": [
+    "Do AI Models Know When They’re Cheating? — Daniel Balsam, Goodfire CTO",
+    "The Death of Human Code Review? — Greptile CEO Daksh Gupta",
+    "How Sahil Lavingia Built an IRS App With Claude",
+    "Are the big labs about to eat robotics? – Sergey Levine",
+    "Gemini’s Post-Training VP and API Lead on How Google Accelerated Its AI Breakthroughs",
+    "Xendit Built A Company Doing $70B In Payments By Starting With Lego",
+    "A Conversation with Jensen Huang: Rebuilding Trust Through Action",
+    "Vibe Check: Opus 5.6",
+    "We Tested Opus 5.6! It’s Great, But…",
+    "How Y Combinator Reinvented Itself for AI — Jared Friedman | Forward Deployed",
+    "What a Former Roblox CPO and YouTube VP Sees Coming in AI"
+  ],
+  "headlines": [
+    "它们知道自己在作弊：潜入大模型“大脑”，给失控训练装上调试器",
+    "谁来给 AI 写的代码签字：Greptile 如何在“三个月一清零”中接管 GitHub 2% 的合并闸门",
+    "离开硅谷后，他用 50 亿个令牌重写了美国国税局的手机应用",
+    "塑料薄膜后的物理学：为什么大模型巨头未必能吞下机器人",
+    "当模型学会“有分寸”：Google 的二十八天狂飙与个人智能体暗战",
+    "用乐高机械臂撬开银行大门：Xendit 如何从 10 美元域名长出 700 亿美元支付动脉",
+    "危机之后，黄仁勋的“新英伟达”：不卖芯片卖租约，靠行动重建信任",
+    "当模型退到幕后：Opus 5.6 实测，以及创造力与护栏的正面冲撞",
+    "造得出一整座耶路撒冷，却拒绝画一艘千年隼：Opus 5.6 的惊艳与边界",
+    "400 万行代码、太空机房与“为智能体造物”：YC 的 AI 时代自我革命",
+    "当人人都能造产品，“品味”成了最稀缺的护城河"
+  ],
+  "video_ids": [
+    "ftEec0Ein6E",
+    "-qR0XiuQCDo",
+    "VjnX5qfQXdk",
+    "ZEheHVY89Iw",
+    "6XL5RtYNyTc",
+    "EgWnOHcr_XQ",
+    "RW2ExRs1U3o",
+    "5k9pf8GsT90",
+    "xScUdrBRN5I",
+    "Jb9useQG_TE",
+    "8KrSnQMZtqY"
+  ],
+  "html_file": "2026年第52周-AI长文周刊.html",
+  "epub_file": "2026年第52周-AI长文周刊.epub",
+  "articles_dir": "2026年第52周-AI长文周刊_articles"
+}
