@@ -17,7 +17,6 @@ CHANNELS_FILE = PROJECT_DIR / "channels.txt"
 PROMPT_FILE = PROJECT_DIR / "prompts" / "article_prompt.md"
 TRACKER_FILE = PROJECT_DIR / "processed_videos.json"
 NEWSLETTERS_DIR = PROJECT_DIR / "newsletters"
-SIDECAR_FILE = Path.home() / ".gemini" / "config" / "sidecars" / "youtube-to-ebook" / "sidecar.json"
 
 # Create newsletters directory if it doesn't exist
 NEWSLETTERS_DIR.mkdir(exist_ok=True)
@@ -474,17 +473,7 @@ def extract_handle_from_url(url_or_handle):
     return None
 
 
-def get_schedule_info():
-    """Read schedule cron string from Antigravity sidecar.json if present."""
-    if SIDECAR_FILE.exists():
-        try:
-            data = json.loads(SIDECAR_FILE.read_text(encoding="utf-8"))
-            args = data.get("args", [])
-            cron = args[0] if args else "CRON_TZ=Asia/Shanghai 0 16 * * 0"
-            return cron, True
-        except Exception:
-            pass
-    return "CRON_TZ=Asia/Shanghai 0 16 * * 0", False
+CLOUD_SCHEDULE_LABEL = "Sun 16:00 CST (Asia/Shanghai)"
 
 
 def get_newsletters():
@@ -576,7 +565,6 @@ if page == "Generate":
         video_count = 0
 
     channels = get_channels()
-    cron_str, has_sidecar = get_schedule_info()
 
     with col1:
         st.metric("Videos Processed", video_count)
@@ -585,8 +573,8 @@ if page == "Generate":
         st.metric("Channels", len(channels))
 
     with col3:
-        st.metric("Automation", "Configured" if has_sidecar else "Not Setup")
-        st.caption(cron_str)
+        st.metric("Cloud Schedule", "Weekly")
+        st.caption(CLOUD_SCHEDULE_LABEL)
 
 # ============================================
 # PAGE: Channels
@@ -790,17 +778,22 @@ elif page == "Archive":
 # ============================================
 elif page == "Schedule":
     st.markdown("## Schedule")
-    st.write("This project uses Antigravity Scheduled Automation (zero AI API key required).")
+    st.write("This project runs on **Antigravity Cloud (Remote Agents + Cloud Automations)** — zero AI API key required.")
 
-    cron_str, has_sidecar = get_schedule_info()
-    st.markdown(f"**Schedule:** `{cron_str}` (Sundays 16:00 Asia/Shanghai — US off-peak hours)")
-    st.markdown(f"**Sidecar Config:** `{SIDECAR_FILE}`")
-    st.markdown(f"**Status:** {'File present (check Automations dashboard to verify Enabled state)' if has_sidecar else 'Not generated yet'}")
+    st.markdown(f"**Recommended Schedule:** `{CLOUD_SCHEDULE_LABEL}` (US off-peak hours)")
+    st.markdown("**Cloud Environment Config:** `.agents/environment.json`")
+    st.markdown("**State Persistence:** `processed_videos.json` synced via `python3 scripts/sync_state.py`")
 
     st.divider()
-    st.markdown("Run this command to generate/refresh the Antigravity automation config:")
-    st.code("python3 scripts/setup_automation.py", language="bash")
-    st.caption("After generating, enable 'YouTube to Ebook Weekly' in the Antigravity Automations dashboard.")
+    st.markdown("Configure the following in Antigravity Cloud **Project Settings → Environment**:")
+    st.code(
+        "YOUTUBE_API_KEY=<your key>\n"
+        "SUPADATA_API_KEY=<your key>\n"
+        "TRANSCRIPT_PROVIDER=supadata\n"
+        "GDRIVE_FOLDER_NAME=YouTube-to-Ebook",
+        language="bash",
+    )
+    st.caption("See README.md for the ready-to-paste Cloud Automation weekly prompt.")
 
 # ============================================
 # Footer
